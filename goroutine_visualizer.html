@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Go Concurrency Visualizer</title>
+<style>
+  :root {
+    --bg: #0f111a;
+    --panel: #1a1e2e;
+    --border: #2a2f45;
+    --text: #e0e0e0;
+    --muted: #7a8299;
+    --accent: #82aaff;
+    --green: #c3e88d;
+    --orange: #ffcb6b;
+    --pink: #f07178;
+    --purple: #c792ea;
+    --cyan: #89ddff;
+    --red: #ff5370;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: 'SF Mono', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* ─── HEADER ─── */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 24px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+
+  header h1 {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  header h1 span { color: var(--cyan); }
+
+  .demo-tabs {
+    display: flex;
+    gap: 6px;
+  }
+
+  .demo-tab {
+    padding: 6px 16px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    transition: all 0.2s;
+  }
+
+  .demo-tab:hover { border-color: var(--accent); color: var(--text); }
+  .demo-tab.active { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+
+  /* ─── MAIN LAYOUT ─── */
+  .main {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  /* ─── CODE PANEL ─── */
+  .code-panel {
+    width: 42%;
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .code-panel-header {
+    padding: 10px 16px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .dot-red { background: #ff5f56; }
+  .dot-yellow { background: #ffbd2e; }
+  .dot-green { background: #27c93f; }
+
+  .code-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px;
+    font-size: 13.5px;
+    line-height: 1.7;
+    counter-reset: line;
+  }
+
+  .code-line {
+    display: flex;
+    padding: 1px 0;
+    border-radius: 3px;
+    transition: background 0.3s;
+  }
+
+  .code-line.highlight {
+    background: rgba(130, 170, 255, 0.12);
+  }
+
+  .code-line.active {
+    background: rgba(130, 170, 255, 0.25);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  .line-num {
+    width: 40px;
+    text-align: right;
+    padding-right: 16px;
+    color: var(--border);
+    user-select: none;
+    flex-shrink: 0;
+  }
+
+  .line-code { flex: 1; white-space: pre; }
+
+  /* Syntax colors */
+  .kw { color: var(--purple); }
+  .fn { color: var(--accent); }
+  .str { color: var(--green); }
+  .num { color: var(--orange); }
+  .cmt { color: var(--muted); font-style: italic; }
+  .typ { color: var(--cyan); }
+  .op { color: var(--cyan); }
+  .ch { color: var(--orange); }
+
+  /* ─── VIZ PANEL ─── */
+  .viz-panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .viz-panel-header {
+    padding: 10px 16px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .viz-content {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    padding: 24px;
+  }
+
+  /* ─── GOROUTINE BARS ─── */
+  .scheduler {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .goroutine-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    opacity: 0;
+    transform: translateX(-20px);
+    transition: all 0.5s ease;
+  }
+
+  .goroutine-row.visible {
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  .gr-label {
+    width: 120px;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .gr-track {
+    flex: 1;
+    height: 36px;
+    background: rgba(255,255,255,0.03);
+    border-radius: 6px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .gr-bar {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--bg);
+    transition: all 0.6s ease;
+    min-width: 0;
+  }
+
+  .gr-bar.running { animation: pulse 1.5s ease-in-out infinite; }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.7; }
+  }
+
+  .gr-status {
+    width: 80px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    flex-shrink: 0;
+  }
+
+  .status-idle { color: var(--muted); }
+  .status-running { color: var(--green); }
+  .status-blocked { color: var(--orange); }
+  .status-done { color: var(--accent); }
+  .status-waiting { color: var(--pink); }
+
+  /* ─── CHANNEL VIZ ─── */
+  .channel-viz {
+    margin-top: 28px;
+    padding: 16px;
+    background: rgba(255,255,255,0.02);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  .channel-label {
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+
+  .channel-pipe {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 40px;
+    background: rgba(255, 203, 107, 0.06);
+    border: 1px dashed var(--orange);
+    border-radius: 8px;
+    padding: 0 12px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .channel-msg {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 12px;
+    background: var(--orange);
+    color: var(--bg);
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    animation: slideIn 0.4s ease;
+    flex-shrink: 0;
+  }
+
+  @keyframes slideIn {
+    from { transform: translateX(-30px); opacity: 0; }
+    to { transform: translateX(0); opacity: 1; }
+  }
+
+  .channel-arrow {
+    color: var(--orange);
+    font-size: 18px;
+    animation: flow 1s ease infinite;
+  }
+
+  @keyframes flow {
+    0%, 100% { opacity: 0.3; }
+    50% { opacity: 1; }
+  }
+
+  /* ─── EXPLANATION PANEL ─── */
+  .explain-bar {
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 16px 24px;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    min-height: 80px;
+  }
+
+  .controls {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    font-size: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s;
+  }
+
+  .btn:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .btn:disabled { opacity: 0.3; cursor: not-allowed; }
+  .btn:disabled:hover { background: transparent; color: var(--text); border-color: var(--border); }
+
+  .btn-play { width: auto; padding: 0 20px; font-size: 13px; gap: 6px; }
+
+  .explain-text {
+    flex: 1;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--text);
+  }
+
+  .explain-text .key { color: var(--accent); font-weight: 600; }
+  .explain-text .val { color: var(--green); }
+  .explain-text .warn { color: var(--orange); }
+
+  .step-counter {
+    font-size: 12px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  /* ─── SELECT VIZ ─── */
+  .select-viz {
+    margin-top: 20px;
+    display: flex;
+    gap: 16px;
+  }
+
+  .select-case {
+    flex: 1;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    text-align: center;
+    font-size: 13px;
+    transition: all 0.4s;
+    background: rgba(255,255,255,0.02);
+  }
+
+  .select-case.active {
+    border-color: var(--green);
+    background: rgba(195, 232, 141, 0.08);
+    box-shadow: 0 0 20px rgba(195, 232, 141, 0.1);
+  }
+
+  .select-case.waiting {
+    border-color: var(--orange);
+    background: rgba(255, 203, 107, 0.05);
+  }
+
+  .select-case-label {
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+
+  .select-case-code {
+    font-size: 12px;
+    color: var(--accent);
+  }
+
+  /* ─── SCROLLBAR ─── */
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+  /* ─── PROGRESS BAR ─── */
+  .progress-track {
+    height: 3px;
+    background: var(--border);
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.3s;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1><span>Go</span> Concurrency Visualizer</h1>
+  <div class="demo-tabs">
+    <button class="demo-tab active" onclick="loadDemo(0)">1 — Goroutines</button>
+    <button class="demo-tab" onclick="loadDemo(1)">2 — Channels</button>
+    <button class="demo-tab" onclick="loadDemo(2)">3 — Select</button>
+  </div>
+</header>
+
+<div class="progress-track"><div class="progress-fill" id="progress"></div></div>
+
+<div class="main">
+  <div class="code-panel">
+    <div class="code-panel-header">
+      <span class="dot dot-red"></span>
+      <span class="dot dot-yellow"></span>
+      <span class="dot dot-green"></span>
+      <span style="margin-left:8px" id="filename">demo_goroutines.go</span>
+    </div>
+    <div class="code-content" id="codeContent"></div>
+  </div>
+  <div class="viz-panel">
+    <div class="viz-panel-header" id="vizHeader">Runtime Scheduler Visualization</div>
+    <div class="viz-content" id="vizContent"></div>
+  </div>
+</div>
+
+<div class="explain-bar">
+  <div class="controls">
+    <button class="btn" id="btnPrev" onclick="prevStep()" title="Previous">◀</button>
+    <button class="btn btn-play" id="btnPlay" onclick="toggleAutoPlay()">
+      <span id="playIcon">▶</span> <span id="playLabel">Auto</span>
+    </button>
+    <button class="btn" id="btnNext" onclick="nextStep()" title="Next">▶</button>
+  </div>
+  <div class="explain-text" id="explainText">Click ▶ or press <span class="key">→</span> to step through the visualization.</div>
+  <div class="step-counter" id="stepCounter">0 / 0</div>
+</div>
+
+<script>
+// ─── DEMO DATA ─────────────────────────────────
+
+const demos = [
+  // ─── DEMO 0: GOROUTINES ───
+  {
+    filename: "demo_goroutines.go",
+    code: [
+      { text: '<span class="kw">package</span> main', line: 1 },
+      { text: '', line: 2 },
+      { text: '<span class="kw">import</span> (', line: 3 },
+      { text: '    <span class="str">"fmt"</span>', line: 4 },
+      { text: '    <span class="str">"time"</span>', line: 5 },
+      { text: '    <span class="str">"sync"</span>', line: 6 },
+      { text: ')', line: 7 },
+      { text: '', line: 8 },
+      { text: '<span class="kw">func</span> <span class="fn">fetch</span>(src <span class="typ">string</span>, wg *<span class="typ">sync.WaitGroup</span>) {', line: 9 },
+      { text: '    <span class="kw">defer</span> wg.<span class="fn">Done</span>()', line: 10 },
+      { text: '    fmt.<span class="fn">Println</span>(<span class="str">"fetching"</span>, src)', line: 11 },
+      { text: '    time.<span class="fn">Sleep</span>(<span class="num">2</span> * time.Second)', line: 12 },
+      { text: '    fmt.<span class="fn">Println</span>(<span class="str">"done:"</span>, src)', line: 13 },
+      { text: '}', line: 14 },
+      { text: '', line: 15 },
+      { text: '<span class="kw">func</span> <span class="fn">main</span>() {', line: 16 },
+      { text: '    <span class="kw">var</span> wg <span class="typ">sync.WaitGroup</span>', line: 17 },
+      { text: '', line: 18 },
+      { text: '    wg.<span class="fn">Add</span>(<span class="num">3</span>)', line: 19 },
+      { text: '    <span class="kw">go</span> <span class="fn">fetch</span>(<span class="str">"Database"</span>,  &wg) <span class="cmt">// goroutine 1</span>', line: 20 },
+      { text: '    <span class="kw">go</span> <span class="fn">fetch</span>(<span class="str">"REST API"</span>,  &wg) <span class="cmt">// goroutine 2</span>', line: 21 },
+      { text: '    <span class="kw">go</span> <span class="fn">fetch</span>(<span class="str">"Cache"</span>,     &wg) <span class="cmt">// goroutine 3</span>', line: 22 },
+      { text: '', line: 23 },
+      { text: '    wg.<span class="fn">Wait</span>() <span class="cmt">// block until all done</span>', line: 24 },
+      { text: '    fmt.<span class="fn">Println</span>(<span class="str">"All complete!"</span>)', line: 25 },
+      { text: '}', line: 26 },
+    ],
+    steps: [
+      {
+        activeLines: [16, 17],
+        explain: '<span class="key">main()</span> starts on the <span class="val">main goroutine</span> — every Go program has exactly one. A <span class="key">WaitGroup</span> is created to track when concurrent work finishes.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'main()' }
+          ]);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [19],
+        explain: '<span class="key">wg.Add(3)</span> tells the WaitGroup: "I\'m about to launch <span class="val">3</span> concurrent tasks. Don\'t let main proceed until all 3 call <span class="key">Done()</span>."',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'wg.Add(3)' }
+          ]) + '<div class="channel-viz"><div class="channel-label">WaitGroup counter</div><div class="channel-pipe" style="justify-content:center"><span class="channel-msg" style="background:var(--accent)">counter = 3</span></div></div>';
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [20],
+        explain: '<span class="key">go fetch("Database")</span> — the <span class="key">go</span> keyword spawns a new <span class="val">goroutine</span>. This is NOT an OS thread — it\'s a <span class="warn">lightweight green thread</span> (~2KB stack) managed by Go\'s runtime scheduler.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'go fetch(...)' },
+            { label: 'G1: Database', color: 'var(--green)', status: 'running', width: 0, barLabel: 'fetch()' }
+          ]);
+          showRows(el);
+          setTimeout(() => { const bar = el.querySelector('.gr-bar-1'); if(bar) bar.style.width = '30%'; }, 100);
+        }
+      },
+      {
+        activeLines: [21],
+        explain: '<span class="key">go fetch("REST API")</span> — second goroutine launched. Both goroutines now run <span class="val">concurrently</span>. The Go scheduler multiplexes them onto OS threads.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'go fetch(...)' },
+            { label: 'G1: Database', color: 'var(--green)', status: 'running', width: 30, barLabel: 'fetching...' },
+            { label: 'G2: REST API', color: 'var(--orange)', status: 'running', width: 0, barLabel: 'fetch()' }
+          ]);
+          showRows(el);
+          setTimeout(() => { const bar = el.querySelector('.gr-bar-2'); if(bar) bar.style.width = '25%'; }, 100);
+        }
+      },
+      {
+        activeLines: [22],
+        explain: '<span class="key">go fetch("Cache")</span> — third goroutine. All three are now running <span class="val">at the same time</span>. This took only <span class="warn">3 lines of code</span> — no thread pools, no executors, no async/await.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'go fetch(...)' },
+            { label: 'G1: Database', color: 'var(--green)', status: 'running', width: 45, barLabel: 'fetching...' },
+            { label: 'G2: REST API', color: 'var(--orange)', status: 'running', width: 35, barLabel: 'fetching...' },
+            { label: 'G3: Cache', color: 'var(--pink)', status: 'running', width: 0, barLabel: 'fetch()' }
+          ]);
+          showRows(el);
+          setTimeout(() => { const bar = el.querySelector('.gr-bar-3'); if(bar) bar.style.width = '20%'; }, 100);
+        }
+      },
+      {
+        activeLines: [24],
+        explain: '<span class="key">wg.Wait()</span> — main goroutine <span class="warn">blocks here</span>, waiting for all 3 goroutines to call <span class="key">Done()</span>. Meanwhile, the 3 fetch goroutines continue running concurrently.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'blocked', width: 100, barLabel: 'wg.Wait() — blocked' },
+            { label: 'G1: Database', color: 'var(--green)', status: 'running', width: 60, barLabel: 'fetching...' },
+            { label: 'G2: REST API', color: 'var(--orange)', status: 'running', width: 55, barLabel: 'fetching...' },
+            { label: 'G3: Cache', color: 'var(--pink)', status: 'running', width: 40, barLabel: 'fetching...' }
+          ]);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [10, 13],
+        explain: 'Goroutines finish at different times. Each calls <span class="key">defer wg.Done()</span> which decrements the counter. The <span class="val">defer</span> keyword guarantees Done() runs even if the function panics.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'blocked', width: 100, barLabel: 'wg.Wait()' },
+            { label: 'G1: Database', color: 'var(--green)', status: 'done', width: 85, barLabel: '✓ Done' },
+            { label: 'G2: REST API', color: 'var(--orange)', status: 'running', width: 70, barLabel: 'fetching...' },
+            { label: 'G3: Cache', color: 'var(--pink)', status: 'done', width: 75, barLabel: '✓ Done' }
+          ]) + '<div class="channel-viz"><div class="channel-label">WaitGroup counter</div><div class="channel-pipe" style="justify-content:center"><span class="channel-msg" style="background:var(--orange)">counter = 1</span></div></div>';
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [25],
+        explain: 'All goroutines finished → counter hits <span class="val">0</span> → <span class="key">wg.Wait()</span> unblocks → main prints "All complete!". Total time ≈ <span class="val">slowest task</span>, not the sum of all tasks. <span class="warn">This is the power of goroutines.</span>',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'All complete!' },
+            { label: 'G1: Database', color: 'var(--green)', status: 'done', width: 85, barLabel: '✓' },
+            { label: 'G2: REST API', color: 'var(--orange)', status: 'done', width: 95, barLabel: '✓' },
+            { label: 'G3: Cache', color: 'var(--pink)', status: 'done', width: 75, barLabel: '✓' }
+          ]) + '<div class="channel-viz"><div class="channel-label">WaitGroup counter</div><div class="channel-pipe" style="justify-content:center"><span class="channel-msg" style="background:var(--green); color:var(--bg)">counter = 0 ✓</span></div></div>';
+          showRows(el);
+        }
+      }
+    ]
+  },
+
+  // ─── DEMO 1: CHANNELS ───
+  {
+    filename: "demo_channels.go",
+    code: [
+      { text: '<span class="kw">package</span> main', line: 1 },
+      { text: '', line: 2 },
+      { text: '<span class="kw">import</span> <span class="str">"fmt"</span>', line: 3 },
+      { text: '', line: 4 },
+      { text: '<span class="kw">func</span> <span class="fn">producer</span>(id <span class="typ">int</span>, ch <span class="kw">chan</span><span class="op">&lt;-</span> <span class="typ">string</span>) {', line: 5 },
+      { text: '    <span class="kw">for</span> i := <span class="num">1</span>; i &lt;= <span class="num">3</span>; i++ {', line: 6 },
+      { text: '        msg := fmt.<span class="fn">Sprintf</span>(<span class="str">"w%d-item%d"</span>, id, i)', line: 7 },
+      { text: '        ch <span class="op">&lt;-</span> msg  <span class="cmt">// send to channel</span>', line: 8 },
+      { text: '    }', line: 9 },
+      { text: '}', line: 10 },
+      { text: '', line: 11 },
+      { text: '<span class="kw">func</span> <span class="fn">main</span>() {', line: 12 },
+      { text: '    ch := <span class="fn">make</span>(<span class="kw">chan</span> <span class="typ">string</span>) <span class="cmt">// unbuffered</span>', line: 13 },
+      { text: '', line: 14 },
+      { text: '    <span class="kw">go</span> <span class="fn">producer</span>(<span class="num">1</span>, ch)', line: 15 },
+      { text: '    <span class="kw">go</span> <span class="fn">producer</span>(<span class="num">2</span>, ch)', line: 16 },
+      { text: '', line: 17 },
+      { text: '    <span class="kw">for</span> i := <span class="num">0</span>; i &lt; <span class="num">6</span>; i++ {', line: 18 },
+      { text: '        msg := <span class="op">&lt;-</span>ch  <span class="cmt">// receive from channel</span>', line: 19 },
+      { text: '        fmt.<span class="fn">Println</span>(<span class="str">"received:"</span>, msg)', line: 20 },
+      { text: '    }', line: 21 },
+      { text: '}', line: 22 },
+    ],
+    steps: [
+      {
+        activeLines: [13],
+        explain: '<span class="key">make(chan string)</span> creates an <span class="val">unbuffered channel</span>. Think of it as a pipe: a sender <span class="warn">blocks</span> until a receiver is ready, and vice versa. This forces synchronization without locks.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'make(chan)' },
+          ]) + buildChannel('ch (string)', []);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [15, 16],
+        explain: 'Two <span class="key">producer</span> goroutines are launched. Each will send 3 messages into the channel. They run concurrently with main.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'launching...' },
+            { label: 'G1: producer-1', color: 'var(--green)', status: 'running', width: 15, barLabel: '' },
+            { label: 'G2: producer-2', color: 'var(--orange)', status: 'running', width: 15, barLabel: '' },
+          ]) + buildChannel('ch (string)', []);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [8],
+        explain: 'Producer-1 sends <span class="val">"w1-item1"</span> with <span class="key">ch &lt;- msg</span>. Since the channel is unbuffered, this <span class="warn">blocks</span> until main is ready to receive.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'waiting', width: 100, barLabel: 'about to receive...' },
+            { label: 'G1: producer-1', color: 'var(--green)', status: 'blocked', width: 25, barLabel: 'ch <- "w1-item1"' },
+            { label: 'G2: producer-2', color: 'var(--orange)', status: 'running', width: 20, barLabel: 'preparing...' },
+          ]) + buildChannel('ch (string) — unbuffered', ['w1-item1']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [19],
+        explain: 'Main receives with <span class="key">&lt;-ch</span>. The handoff is <span class="val">synchronized</span> — sender and receiver meet at the channel. Producer-1 unblocks and continues to its next item.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'received: w1-item1' },
+            { label: 'G1: producer-1', color: 'var(--green)', status: 'running', width: 40, barLabel: 'preparing item2...' },
+            { label: 'G2: producer-2', color: 'var(--orange)', status: 'blocked', width: 30, barLabel: 'ch <- "w2-item1"' },
+          ]) + buildChannel('ch (string)', ['w2-item1']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [19, 20],
+        explain: 'Messages interleave from both producers — the order depends on Go\'s scheduler. <span class="warn">No mutexes, no locks, no race conditions.</span> The channel is the synchronization primitive.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'received: w2-item1' },
+            { label: 'G1: producer-1', color: 'var(--green)', status: 'blocked', width: 55, barLabel: 'ch <- "w1-item2"' },
+            { label: 'G2: producer-2', color: 'var(--orange)', status: 'running', width: 50, barLabel: 'preparing item2...' },
+          ]) + buildChannel('ch (string)', ['w1-item2']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [18, 19, 20, 21],
+        explain: 'The loop receives all <span class="val">6 messages</span> (3 per producer). Each receive is a blocking synchronization point — Go\'s motto: <span class="key">"Don\'t communicate by sharing memory; share memory by communicating."</span>',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'received 6/6' },
+            { label: 'G1: producer-1', color: 'var(--green)', status: 'done', width: 90, barLabel: '✓ 3 sent' },
+            { label: 'G2: producer-2', color: 'var(--orange)', status: 'done', width: 85, barLabel: '✓ 3 sent' },
+          ]) + buildChannel('ch (string) — all messages delivered', []);
+          showRows(el);
+        }
+      }
+    ]
+  },
+
+  // ─── DEMO 2: SELECT ───
+  {
+    filename: "demo_select.go",
+    code: [
+      { text: '<span class="kw">package</span> main', line: 1 },
+      { text: '', line: 2 },
+      { text: '<span class="kw">import</span> (<span class="str">"fmt"</span>; <span class="str">"time"</span>)', line: 3 },
+      { text: '', line: 4 },
+      { text: '<span class="kw">func</span> <span class="fn">ping</span>(ch <span class="kw">chan</span><span class="op">&lt;-</span> <span class="typ">string</span>) {', line: 5 },
+      { text: '    <span class="kw">for</span> {', line: 6 },
+      { text: '        time.<span class="fn">Sleep</span>(<span class="num">300</span> * time.Millisecond)', line: 7 },
+      { text: '        ch <span class="op">&lt;-</span> <span class="str">"ping"</span>', line: 8 },
+      { text: '    }', line: 9 },
+      { text: '}', line: 10 },
+      { text: '', line: 11 },
+      { text: '<span class="kw">func</span> <span class="fn">pong</span>(ch <span class="kw">chan</span><span class="op">&lt;-</span> <span class="typ">string</span>) {', line: 12 },
+      { text: '    <span class="kw">for</span> {', line: 13 },
+      { text: '        time.<span class="fn">Sleep</span>(<span class="num">500</span> * time.Millisecond)', line: 14 },
+      { text: '        ch <span class="op">&lt;-</span> <span class="str">"pong"</span>', line: 15 },
+      { text: '    }', line: 16 },
+      { text: '}', line: 17 },
+      { text: '', line: 18 },
+      { text: '<span class="kw">func</span> <span class="fn">main</span>() {', line: 19 },
+      { text: '    pingCh := <span class="fn">make</span>(<span class="kw">chan</span> <span class="typ">string</span>)', line: 20 },
+      { text: '    pongCh := <span class="fn">make</span>(<span class="kw">chan</span> <span class="typ">string</span>)', line: 21 },
+      { text: '', line: 22 },
+      { text: '    <span class="kw">go</span> <span class="fn">ping</span>(pingCh)', line: 23 },
+      { text: '    <span class="kw">go</span> <span class="fn">pong</span>(pongCh)', line: 24 },
+      { text: '', line: 25 },
+      { text: '    timeout := time.<span class="fn">After</span>(<span class="num">2</span> * time.Second)', line: 26 },
+      { text: '', line: 27 },
+      { text: '    <span class="kw">for</span> {', line: 28 },
+      { text: '        <span class="kw">select</span> {', line: 29 },
+      { text: '        <span class="kw">case</span> msg := <span class="op">&lt;-</span>pingCh:', line: 30 },
+      { text: '            fmt.<span class="fn">Println</span>(msg)', line: 31 },
+      { text: '        <span class="kw">case</span> msg := <span class="op">&lt;-</span>pongCh:', line: 32 },
+      { text: '            fmt.<span class="fn">Println</span>(msg)', line: 33 },
+      { text: '        <span class="kw">case</span> <span class="op">&lt;-</span>timeout:', line: 34 },
+      { text: '            fmt.<span class="fn">Println</span>(<span class="str">"Timeout!"</span>)', line: 35 },
+      { text: '            <span class="kw">return</span>', line: 36 },
+      { text: '        }', line: 37 },
+      { text: '    }', line: 38 },
+      { text: '}', line: 39 },
+    ],
+    steps: [
+      {
+        activeLines: [20, 21, 23, 24],
+        explain: 'Two channels created, two goroutines launched. <span class="key">ping</span> sends every 300ms, <span class="key">pong</span> sends every 500ms. They run independently in the background.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'setup' },
+            { label: 'G1: ping', color: 'var(--green)', status: 'running', width: 15, barLabel: 'every 300ms' },
+            { label: 'G2: pong', color: 'var(--orange)', status: 'running', width: 15, barLabel: 'every 500ms' },
+          ]) + buildSelectCases(['waiting', 'waiting', '']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [29],
+        explain: '<span class="key">select</span> listens on <span class="val">multiple channels simultaneously</span>. It blocks until ONE of them is ready, then executes that case. This is <span class="warn">unique to Go — Java and Python have no equivalent.</span>',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'blocked', width: 100, barLabel: 'select { ... }' },
+            { label: 'G1: ping', color: 'var(--green)', status: 'running', width: 30, barLabel: 'sleeping...' },
+            { label: 'G2: pong', color: 'var(--orange)', status: 'running', width: 25, barLabel: 'sleeping...' },
+          ]) + buildSelectCases(['waiting', 'waiting', 'waiting']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [30, 31],
+        explain: 'ping fires first (300ms < 500ms)! <span class="key">select</span> picks <span class="val">case &lt;-pingCh</span> and prints "ping". Then loops back to select and waits again.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'received: ping' },
+            { label: 'G1: ping', color: 'var(--green)', status: 'running', width: 45, barLabel: '→ sent "ping"' },
+            { label: 'G2: pong', color: 'var(--orange)', status: 'running', width: 40, barLabel: 'still sleeping...' },
+          ]) + buildSelectCases(['active', '', '']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [32, 33],
+        explain: 'pong fires at 500ms. <span class="key">select</span> picks <span class="val">case &lt;-pongCh</span>. If both channels were ready at the same instant, select would <span class="warn">choose one randomly</span> — preventing starvation.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'received: pong' },
+            { label: 'G1: ping', color: 'var(--green)', status: 'running', width: 55, barLabel: 'sleeping...' },
+            { label: 'G2: pong', color: 'var(--orange)', status: 'running', width: 55, barLabel: '→ sent "pong"' },
+          ]) + buildSelectCases(['', 'active', '']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [30, 31],
+        explain: 'ping fires again at 600ms. The <span class="key">select</span> loop keeps multiplexing between both channels — handling whichever is ready first, every iteration.',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'running', width: 100, barLabel: 'ping, pong, ping...' },
+            { label: 'G1: ping', color: 'var(--green)', status: 'running', width: 70, barLabel: '→ sent "ping"' },
+            { label: 'G2: pong', color: 'var(--orange)', status: 'running', width: 65, barLabel: 'sleeping...' },
+          ]) + buildSelectCases(['active', '', 'waiting']);
+          showRows(el);
+        }
+      },
+      {
+        activeLines: [34, 35, 36],
+        explain: '<span class="key">time.After(2s)</span> fires! The timeout case wins the select. <span class="val">return</span> exits main, and all goroutines are cleaned up. <span class="warn">This pattern — timeout via select — is idiomatic Go for deadline-aware code.</span>',
+        viz: (el) => {
+          el.innerHTML = buildScheduler([
+            { label: 'main', color: 'var(--accent)', status: 'done', width: 100, barLabel: 'Timeout! return' },
+            { label: 'G1: ping', color: 'var(--green)', status: 'done', width: 85, barLabel: 'cleaned up' },
+            { label: 'G2: pong', color: 'var(--orange)', status: 'done', width: 80, barLabel: 'cleaned up' },
+          ]) + buildSelectCases(['', '', 'active']);
+          showRows(el);
+        }
+      }
+    ]
+  }
+];
+
+// ─── RENDERING HELPERS ────────────────────────
+
+function buildScheduler(rows) {
+  return '<div class="scheduler">' + rows.map((r, i) => `
+    <div class="goroutine-row" id="gr-${i}">
+      <div class="gr-label" style="color:${r.color}">${r.label}</div>
+      <div class="gr-track">
+        <div class="gr-bar gr-bar-${i} ${r.status === 'running' ? 'running' : ''}" style="width:${r.width}%;background:${r.color}">${r.barLabel}</div>
+      </div>
+      <div class="gr-status status-${r.status}">${r.status}</div>
+    </div>
+  `).join('') + '</div>';
+}
+
+function buildChannel(label, messages) {
+  const msgs = messages.map(m => `<span class="channel-msg">${m}</span><span class="channel-arrow">→</span>`).join('');
+  return `<div class="channel-viz"><div class="channel-label">${label}</div><div class="channel-pipe">${msgs || '<span style="color:var(--muted);font-size:12px">empty — waiting for data</span>'}</div></div>`;
+}
+
+function buildSelectCases(states) {
+  const cases = [
+    { label: 'case &lt;-pingCh', code: 'fmt.Println(msg)' },
+    { label: 'case &lt;-pongCh', code: 'fmt.Println(msg)' },
+    { label: 'case &lt;-timeout', code: 'return' }
+  ];
+  return '<div class="select-viz">' + cases.map((c, i) => `
+    <div class="select-case ${states[i] || ''}">
+      <div class="select-case-label">${c.label}</div>
+      <div class="select-case-code">${c.code}</div>
+    </div>
+  `).join('') + '</div>';
+}
+
+function showRows(el) {
+  setTimeout(() => {
+    el.querySelectorAll('.goroutine-row').forEach((row, i) => {
+      setTimeout(() => row.classList.add('visible'), i * 80);
+    });
+  }, 50);
+}
+
+// ─── STATE ─────────────────────────────────────
+
+let currentDemo = 0;
+let currentStep = -1;
+let autoPlayInterval = null;
+
+function loadDemo(idx) {
+  if (autoPlayInterval) toggleAutoPlay();
+  currentDemo = idx;
+  currentStep = -1;
+
+  document.querySelectorAll('.demo-tab').forEach((t, i) => t.classList.toggle('active', i === idx));
+
+  const demo = demos[idx];
+  document.getElementById('filename').textContent = demo.filename;
+
+  const codeEl = document.getElementById('codeContent');
+  codeEl.innerHTML = demo.code.map(c =>
+    `<div class="code-line" data-line="${c.line}"><span class="line-num">${c.line}</span><span class="line-code">${c.text}</span></div>`
+  ).join('');
+
+  document.getElementById('vizContent').innerHTML = '<div class="scheduler"></div>';
+  document.getElementById('explainText').innerHTML = 'Click <span class="key">▶</span> or press <span class="key">→</span> to begin.';
+  updateStepCounter();
+  updateButtons();
+}
+
+function nextStep() {
+  const demo = demos[currentDemo];
+  if (currentStep >= demo.steps.length - 1) return;
+  currentStep++;
+  renderStep();
+}
+
+function prevStep() {
+  if (currentStep <= 0) return;
+  currentStep--;
+  renderStep();
+}
+
+function renderStep() {
+  const demo = demos[currentDemo];
+  const step = demo.steps[currentStep];
+
+  document.querySelectorAll('.code-line').forEach(el => {
+    const ln = parseInt(el.dataset.line);
+    el.classList.toggle('active', step.activeLines.includes(ln));
+    el.classList.toggle('highlight', false);
+  });
+
+  const activeLine = document.querySelector('.code-line.active');
+  if (activeLine) activeLine.scrollIntoView({ block: 'center', behavior: 'smooth' });
+
+  document.getElementById('explainText').innerHTML = step.explain;
+  step.viz(document.getElementById('vizContent'));
+
+  updateStepCounter();
+  updateButtons();
+}
+
+function updateStepCounter() {
+  const total = demos[currentDemo].steps.length;
+  document.getElementById('stepCounter').textContent = `${Math.max(0, currentStep + 1)} / ${total}`;
+  document.getElementById('progress').style.width = total ? `${((currentStep + 1) / total) * 100}%` : '0%';
+}
+
+function updateButtons() {
+  const demo = demos[currentDemo];
+  document.getElementById('btnPrev').disabled = currentStep <= 0;
+  document.getElementById('btnNext').disabled = currentStep >= demo.steps.length - 1;
+}
+
+function toggleAutoPlay() {
+  if (autoPlayInterval) {
+    clearInterval(autoPlayInterval);
+    autoPlayInterval = null;
+    document.getElementById('playIcon').textContent = '▶';
+    document.getElementById('playLabel').textContent = 'Auto';
+  } else {
+    if (currentStep >= demos[currentDemo].steps.length - 1) currentStep = -1;
+    nextStep();
+    autoPlayInterval = setInterval(() => {
+      if (currentStep >= demos[currentDemo].steps.length - 1) {
+        toggleAutoPlay();
+        return;
+      }
+      nextStep();
+    }, 3000);
+    document.getElementById('playIcon').textContent = '⏸';
+    document.getElementById('playLabel').textContent = 'Pause';
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); nextStep(); }
+  if (e.key === 'ArrowLeft') { e.preventDefault(); prevStep(); }
+  if (e.key === '1') loadDemo(0);
+  if (e.key === '2') loadDemo(1);
+  if (e.key === '3') loadDemo(2);
+});
+
+loadDemo(0);
+</script>
+</body>
+</html>
